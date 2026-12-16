@@ -16,7 +16,7 @@ import (
 	"github.com/cosmos/gogoproto/proto"
 )
 
-func TestUpdateConfigRequiresGovernanceAndPreservesReplay(t *testing.T) {
+func TestUpdateConfigRequiresGovernance(t *testing.T) {
 	key := storetypes.NewKVStoreKey(ModuleName)
 	ctx := testutil.DefaultContext(key, storetypes.NewTransientStoreKey("test"))
 	k := NewKeeper(key, nil)
@@ -44,7 +44,7 @@ func TestUpdateConfigRequiresGovernanceAndPreservesReplay(t *testing.T) {
 		t.Fatal("governance disable was not applied")
 	}
 	if string(ctx.KVStore(key).Get([]byte("event/existing"))) != "digest" {
-		t.Fatal("replay state lost")
+		t.Fatal("estado alheio à configuração foi perdido")
 	}
 }
 
@@ -105,7 +105,7 @@ func TestUpdateConfigCodecAndCLI(t *testing.T) {
 	}
 }
 
-func TestSignedOnlyConfigCLI(t *testing.T) {
+func TestConfigCLI(t *testing.T) {
 	root := newTxCmd()
 	var out bytes.Buffer
 	root.SetOut(&out)

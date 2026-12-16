@@ -618,12 +618,11 @@ func New(
 	// Create static IBC router, add transfer route, then set and seal it
 	ibcRouter := ibcporttypes.NewRouter()
 	fabricEventsKeeper := fabricevents.NewKeeper(keys[fabricevents.ModuleName], app.IBCKeeper)
-	signedProcessor, err := fabricevents.NewSignedTransactionProcessor(app.EvmKeeper, app.AccountKeeper, app.FeeMarketKeeper,
-		fabricevents.SignedTransactionOptions{Enabled: true, MaxGas: 3000000, MaxBytes: 4096})
+	pagador, err := fabricevents.NewEVMPagador(app.EvmKeeper, app.AccountKeeper)
 	if err != nil {
 		panic(err)
 	}
-	fabricEventsKeeper = fabricEventsKeeper.WithSignedTransactionProcessor(signedProcessor)
+	fabricEventsKeeper = fabricEventsKeeper.WithPagador(pagador)
 	ibcRouter.
 		AddRoute(icahosttypes.SubModuleName, icaHostIBCModule).
 		AddRoute(ibctransfertypes.ModuleName, transferStack).

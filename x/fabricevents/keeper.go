@@ -9,6 +9,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	channeltypes "github.com/cosmos/ibc-go/v10/modules/core/04-channel/types"
 	ibckeeper "github.com/cosmos/ibc-go/v10/modules/core/keeper"
+	"github.com/ethereum/go-ethereum/common"
 	fabricmsp "github.com/xrplevm/node/v10/lightclients/fabric-msp"
 )
 
@@ -41,17 +42,20 @@ func (c Config) Validate() error {
 }
 
 type Keeper struct {
-	key             storetypes.StoreKey
-	ibc             *ibckeeper.Keeper
-	signedProcessor *SignedTransactionProcessor
+	key     storetypes.StoreKey
+	ibc     *ibckeeper.Keeper
+	pagador Pagador
+	// rota, se definida, substitui rotaValida (só os testes, que não têm um keeper do IBC)
+	rota func(sdk.Context, channeltypes.Packet, Config) error
 }
 
 func NewKeeper(key storetypes.StoreKey, ibc *ibckeeper.Keeper) Keeper {
 	return Keeper{key: key, ibc: ibc}
 }
 
-func (k Keeper) WithSignedTransactionProcessor(p *SignedTransactionProcessor) Keeper {
-	k.signedProcessor = p
+// WithPagador define quem executa o pagamento no ERC20 (em produção, o EVMPagador).
+func (k Keeper) WithPagador(p Pagador) Keeper {
+	k.pagador = p
 	return k
 }
 
@@ -87,14 +91,33 @@ func (k Keeper) Port(ctx sdk.Context) string {
 	return string(ctx.KVStore(k.key).Get([]byte("port_id")))
 }
 
-func (k Keeper) sourceClient(ctx sdk.Context, packet channeltypes.Packet, p PacketData, config Config) (string, error) {
+// SetToken grava o endereço do ERC20 em que o módulo paga. Vem do genesis e não muda depois (como o
+// `immutable token` do PagamentoApp na Besu).
+func (k Keeper) SetToken(ctx sdk.Context, token common.Address) {
+	ctx.KVStore(k.key).Set([]byte("token"), token.Bytes())
+}
+
+// Token devolve o ERC20 configurado; ok é falso se o genesis não trouxe um.
+func (k Keeper) Token(ctx sdk.Context) (common.Address, bool) {
+	bz := ctx.KVStore(k.key).Get([]byte("token"))
+	if len(bz) != common.AddressLength {
+		return common.Address{}, false
+	}
+	return common.BytesToAddress(bz), true
+}
+
+// rotaValida confere o canal do pacote e que o client do Fabric por trás dele foi autorizado por governança.
+func (k Keeper) rotaValida(ctx sdk.Context, packet channeltypes.Packet, config Config) error {
+	if packet.SourcePort != PortID || packet.DestinationPort != PortID {
+		return fmt.Errorf("porta inválida")
+	}
 	ch, found := k.ibc.ChannelKeeper.GetChannel(ctx, PortID, packet.DestinationChannel)
 	if !found || ch.Version != Version || len(ch.ConnectionHops) != 1 || ch.Counterparty.PortId != PortID || ch.Counterparty.ChannelId != packet.SourceChannel {
-		return "", fmt.Errorf("invalid fabric-events channel")
+		return fmt.Errorf("canal inválido")
 	}
 	conn, found := k.ibc.ConnectionKeeper.GetConnection(ctx, ch.ConnectionHops[0])
 	if !found {
-		return "", fmt.Errorf("connection not found")
+		return fmt.Errorf("conexão não encontrada")
 	}
 	allowed := false
 	for _, id := range config.AllowedClientIDs {
@@ -103,15 +126,14 @@ func (k Keeper) sourceClient(ctx sdk.Context, packet channeltypes.Packet, p Pack
 		}
 	}
 	if !allowed {
-		return "", fmt.Errorf("Fabric client is not authorized")
+		return fmt.Errorf("client do Fabric não autorizado")
 	}
 	state, found := k.ibc.ClientKeeper.GetClientState(ctx, conn.ClientId)
 	if !found {
-		return "", fmt.Errorf("client not found")
+		return fmt.Errorf("client não encontrado")
 	}
-	fabric, ok := state.(*fabricmsp.ClientState)
-	if !ok || fabric.Id != p.SourceChainID {
-		return "", fmt.Errorf("packet origin does not match Fabric client")
+	if _, ok := state.(*fabricmsp.ClientState); !ok {
+		return fmt.Errorf("o client não é do Fabric")
 	}
-	return conn.ClientId, nil
+	return nil
 }

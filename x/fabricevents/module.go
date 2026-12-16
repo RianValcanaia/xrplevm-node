@@ -1,10 +1,8 @@
 package fabricevents
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"cosmossdk.io/core/appmodule"
 	"github.com/cosmos/cosmos-sdk/client"
@@ -14,18 +12,17 @@ import (
 	"github.com/cosmos/cosmos-sdk/types/module"
 	"github.com/cosmos/cosmos-sdk/types/msgservice"
 	authkeeper "github.com/cosmos/cosmos-sdk/x/auth/keeper"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/grpc-ecosystem/grpc-gateway/runtime"
 	"github.com/spf13/cobra"
 )
 
-type Entry struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
-}
+// Genesis traz a porta, a configuração e o ERC20 em que o módulo paga. Token vazio deixa o módulo sem pagar
+// (todo pacote bem formado volta com FALHA) até um genesis com o endereço.
 type Genesis struct {
-	PortID  string  `json:"port_id"`
-	Config  Config  `json:"config"`
-	Entries []Entry `json:"entries"`
+	PortID string `json:"port_id"`
+	Config Config `json:"config"`
+	Token  string `json:"token"`
 }
 
 func (g Genesis) Validate() error {
@@ -35,15 +32,8 @@ func (g Genesis) Validate() error {
 	if err := g.Config.Validate(); err != nil {
 		return err
 	}
-	seen := map[string]bool{}
-	for _, entry := range g.Entries {
-		if (!strings.HasPrefix(entry.Key, "event/") && !strings.HasPrefix(entry.Key, "payment/") && !strings.HasPrefix(entry.Key, "order/") && !strings.HasPrefix(entry.Key, "order_event/") && !strings.HasPrefix(entry.Key, "signed_tx/") && !strings.HasPrefix(entry.Key, "signed_order/")) || seen[entry.Key] {
-			return fmt.Errorf("invalid or repeated genesis entry")
-		}
-		if value, err := hex.DecodeString(entry.Value); err != nil || len(value) == 0 {
-			return fmt.Errorf("invalid genesis entry value")
-		}
-		seen[entry.Key] = true
+	if g.Token != "" && !common.IsHexAddress(g.Token) {
+		return fmt.Errorf("token deve ser um endereço 0x com 20 bytes")
 	}
 	return nil
 }
@@ -60,7 +50,7 @@ func (AppModuleBasic) RegisterInterfaces(registry codectypes.InterfaceRegistry) 
 }
 func (AppModuleBasic) RegisterGRPCGatewayRoutes(client.Context, *runtime.ServeMux) {}
 func (AppModuleBasic) DefaultGenesis(codec.JSONCodec) json.RawMessage {
-	bz, err := json.Marshal(Genesis{PortID: PortID, Config: DefaultConfig(), Entries: []Entry{}})
+	bz, err := json.Marshal(Genesis{PortID: PortID, Config: DefaultConfig()})
 	if err != nil {
 		panic(err)
 	}
@@ -75,9 +65,12 @@ func (AppModuleBasic) ValidateGenesis(_ codec.JSONCodec, _ client.TxEncodingConf
 }
 func (AppModuleBasic) GetTxCmd() *cobra.Command { return newTxCmd() }
 func (AppModuleBasic) GetQueryCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "fabric-events", Short: "Fabric IBC applications and signed EVM payments"}
+	cmd := &cobra.Command{Use: "fabric-events", Short: "Pagamentos vindos do Fabric por IBC"}
 	cmd.AddCommand(newConfigQueryCmd())
-	cmd.AddCommand(newSignedTransactionQueryCmd(), newSignedOrderQueryCmd())
+	cmd.AddCommand(&cobra.Command{Use: "operator", Short: "Imprime o endereço EVM do módulo, que deve ser o operador do ERC20", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), OperadorEVM().Hex())
+		return err
+	}})
 	cmd.AddCommand(&cobra.Command{Use: "authority", Short: "Print the governance authority address", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), ConfigAuthority())
 		return err
@@ -113,20 +106,15 @@ func (am AppModule) InitGenesis(ctx sdk.Context, _ codec.JSONCodec, bz json.RawM
 	}
 	am.Keeper.SetConfig(ctx, g.Config)
 	am.Keeper.SetPort(ctx, g.PortID)
-	am.Accounts.GetModuleAccount(ctx, ModuleName)
-	for _, entry := range g.Entries {
-		value, _ := hex.DecodeString(entry.Value)
-		ctx.KVStore(am.Keeper.key).Set([]byte(entry.Key), value)
+	if g.Token != "" {
+		am.Keeper.SetToken(ctx, common.HexToAddress(g.Token))
 	}
+	am.Accounts.GetModuleAccount(ctx, ModuleName)
 }
 func (am AppModule) ExportGenesis(ctx sdk.Context, _ codec.JSONCodec) json.RawMessage {
-	g := Genesis{PortID: am.Keeper.Port(ctx), Config: am.Keeper.Config(ctx), Entries: []Entry{}}
-	it := ctx.KVStore(am.Keeper.key).Iterator(nil, nil)
-	defer it.Close()
-	for ; it.Valid(); it.Next() {
-		if string(it.Key()) != "config" && string(it.Key()) != "port_id" {
-			g.Entries = append(g.Entries, Entry{Key: string(it.Key()), Value: hex.EncodeToString(it.Value())})
-		}
+	g := Genesis{PortID: am.Keeper.Port(ctx), Config: am.Keeper.Config(ctx)}
+	if token, ok := am.Keeper.Token(ctx); ok {
+		g.Token = token.Hex()
 	}
 	bz, err := json.Marshal(g)
 	if err != nil {

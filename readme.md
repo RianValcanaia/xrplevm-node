@@ -22,29 +22,17 @@ O fork também incorpora um light client IBC para redes Hyperledger Fabric. A im
 
 O código está em [`lightclients/fabric-msp`](lightclients/fabric-msp).
 
-## Aplicação Fabric Events
+## Aplicação Fabric Events (pagamento)
 
-O módulo [`x/fabricevents`](x/fabricevents) recebe pacotes IBC na porta
-`fabric-events`. No fluxo de pagamento, recebe uma VP contendo o `id_pedido` e uma
-transação EVM já assinada, valida a autorização do client Fabric e encaminha a
-transação ao processamento EVM nativo. Assinatura, chain ID, nonce, saldo e taxas
-são validados antes da execução; o resultado e o hash EVM retornam ao Fabric pelo
-acknowledgement.
+O módulo [`x/fabricevents`](x/fabricevents) recebe pacotes IBC na porta `pagamento` (canal
+`pagamento-1`, UNORDERED). O pacote tem 128 bytes, `abi.encode(bytes32 id, address pagador,
+address recebedor, uint256 valor)`; o módulo chama `pagar(pagador, recebedor, valor)` no
+ERC20 configurado no genesis, como operador, e devolve um ack de 64 bytes crus,
+`abi.encode(uint256 codigo, bytes32 id)`, de sucesso ou de falha. Sem assinatura, sem VP e sem
+nonce. Detalhes e o que mudou em relação ao commit original em
+[`x/fabricevents/PAGAMENTO.md`](x/fabricevents/PAGAMENTO.md).
 
-Os clients Fabric permitidos e o limite de gas são parâmetros on-chain. Sem
-clients autorizados, o processamento permanece desabilitado. Apenas pacotes de
-transações assinadas (versão 3) são aceitos.
-
-`exrpd tx fabric-events update-config` submete uma proposta de governança para
-alterá-los. A alteração só entra em vigor após aprovação e execução da proposta;
-não exige recriar a chain. `--generate-message` apenas imprime a mensagem para
-uma proposta, sem transmitir transação. Consulte os parâmetros com
-`exrpd query fabric-events config` e a autoridade com
-`exrpd query fabric-events authority`.
-
-A execução ocorre dentro da transação IBC, não como uma transação Ethereum
-independente. Os registros podem ser consultados por
-`exrpd query fabric-events transaction <hash>` ou pelos métodos JSON-RPC
-`fabric_getTransactionByHash` e `fabric_getTransactionResult`, com o namespace
-`fabric` habilitado. Detalhes em
-[`x/fabricevents/SIGNED_TRANSACTIONS.md`](x/fabricevents/SIGNED_TRANSACTIONS.md).
+Os clients Fabric permitidos e o limite de gas são parâmetros on-chain. Sem clients
+autorizados, todo pacote bem formado volta com `FALHA`. `exrpd tx fabric-events update-config`
+submete uma proposta de governança para alterá-los; `exrpd query fabric-events config` mostra os
+parâmetros, `authority` a autoridade e `operator` o endereço EVM do módulo (o operador do ERC20).
